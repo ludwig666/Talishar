@@ -19,6 +19,7 @@ $p2H = CharacterHealth($p2Char[0]);
 $format = is_numeric($format) ? FormatName($format) : $format;
 
 if ($p1StartingHealth != "") $p1H = $p1StartingHealth;
+if ($p2StartingHealth != "") $p2H = $p2StartingHealth;
 
 // Initialize game log
 $fullLog = "../Games/{$gameName}/fullGamelog.txt";
