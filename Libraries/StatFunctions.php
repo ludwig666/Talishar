@@ -429,8 +429,8 @@ function LogEndTurnStats($player)
 function LogEndLifeStats()
 {
   global $p1LifeHistory, $p2LifeHistory;
-  $p1LifeHistory[GetStatTurnIndex(1)] = GetHealth(1);
-  $p2LifeHistory[GetStatTurnIndex(2)] = GetHealth(2);
+  $p1LifeHistory[GetStatTurnIndex(1)] = (int)GetHealth(1);
+  $p2LifeHistory[GetStatTurnIndex(2)] = (int)GetHealth(2);
 }
 
 function StatsStartTurn()
