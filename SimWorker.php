@@ -320,16 +320,9 @@ function sim_random_playout(int $maxSteps = 2000, ?int $seed = null): array {
       if ($newState !== $prevState) { $applied = true; break; }
     }
     if (!$applied) {
-      // Dead-end (e.g. unpayable P phase). Backtrack to an earlier snapshot.
+      // Dead-end (e.g. unpayable P phase). Restore pre-action state and stop this line.
       SimLoadGamestate($pre, false);
       $deadEnds++;
-      if ($deadEnds <= 50 && count($history) > 1) {
-        $back = min(5, count($history) - 1);
-        $restoreIdx = count($history) - 1 - $back;
-        SimLoadGamestate($history[$restoreIdx], false);
-        $history = array_slice($history, 0, $restoreIdx + 1);
-        continue;
-      }
       ob_start();
       if (function_exists('PassInput')) PassInput(false);
       else ProcessInput(intval($GLOBALS['currentPlayer'] ?? 1), 99, "", "-", 0, "", true, "");
