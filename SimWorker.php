@@ -261,30 +261,21 @@ function sim_random_playout(int $maxSteps = 2000, ?int $seed = null): array {
     $kind = $legal['kind'] ?? 'phase';
     $actions = $legal['actions'] ?? [];
 
-    $chosen = null;
+    $candidates = [];
     if ($kind === 'decision_queue') {
       $dqCmd = strval($actions[0]['dqCommand'] ?? '');
       $opts = $actions[0]['options'] ?? [];
       $opts = array_values(array_filter($opts, fn($v) => $v !== '' && $v !== '-'));
       if (strtoupper($dqCmd) === 'INSTANT' || strtoupper($dqCmd) === 'INSTANTSTEP') {
-        // Instant window: passing is the safe default action.
-        ob_start();
-        if (function_exists('PassInput')) PassInput(false);
-        else if (function_exists('ContinueDecisionQueue')) ContinueDecisionQueue('Pass');
-        ob_end_clean();
-        $actionsTaken++;
-        $GLOBALS['lastWrittenGamestate'] = BuildGamestateString();
-        $GLOBALS['SimGamestateString'] = $GLOBALS['lastWrittenGamestate'];
-        continue;
+        $candidates[] = ['type' => 'pass', 'player' => $legal['player'] ?? ($GLOBALS['currentPlayer'] ?? 1), 'mode' => 99, '__dq_pass' => true];
       } elseif (count($opts) > 0) {
-        $pick = $opts[array_rand($opts)];
-        $chosen = ['type' => 'dq', 'player' => $legal['player'] ?? ($GLOBALS['currentPlayer'] ?? 1), 'chosen' => $pick];
+        shuffle($opts);
+        foreach ($opts as $pick) $candidates[] = ['type' => 'dq', 'player' => $legal['player'] ?? ($GLOBALS['currentPlayer'] ?? 1), 'chosen' => $pick];
       } else {
-        // No explicit options exposed; try to continue/pass.
-        $chosen = ['type' => 'dq', 'player' => $legal['player'] ?? ($GLOBALS['currentPlayer'] ?? 1), 'chosen' => 'Pass'];
+        $candidates[] = ['type' => 'dq', 'player' => $legal['player'] ?? ($GLOBALS['currentPlayer'] ?? 1), 'chosen' => 'Pass'];
+        $candidates[] = ['type' => 'pass', 'player' => $legal['player'] ?? ($GLOBALS['currentPlayer'] ?? 1), 'mode' => 99];
       }
     } elseif ($kind === 'decision_queue_pending') {
-      // Pending internal DQ - process it.
       ob_start();
       if (function_exists('IsDecisionQueueActive') && IsDecisionQueueActive() && function_exists('ContinueDecisionQueue')) {
         ContinueDecisionQueue('');
@@ -300,32 +291,37 @@ function sim_random_playout(int $maxSteps = 2000, ?int $seed = null): array {
       continue;
     } else {
       $playable = array_values(array_filter($actions, fn($a) => ($a['type'] ?? '') !== 'pass' && !empty($a['playable'])));
-      if (count($playable) > 0) {
-        $chosen = $playable[array_rand($playable)];
-      } else {
-        $chosen = ['type' => 'pass', 'player' => $legal['player'] ?? ($GLOBALS['currentPlayer'] ?? 1), 'mode' => 99];
-      }
+      shuffle($playable);
+      foreach ($playable as $a) $candidates[] = $a;
+      $candidates[] = ['type' => 'pass', 'player' => $legal['player'] ?? ($GLOBALS['currentPlayer'] ?? 1), 'mode' => 99];
     }
 
-    sim_apply_action($chosen);
-    $actionsTaken++;
-
-    $newState = ($currentTurn ?? 0) . "|" . ($turn[0] ?? '') . "|" . count($decisionQueue ?? []) . "|" . count($layers ?? []) . "|" . intval($GLOBALS['currentPlayer'] ?? 0) . "|" . ($combatChainState[$CCS_AttackTotalDamage] ?? 0) . "|" . count($combatChain ?? []);
-    if ($newState === $prevState) {
-      // Dirty runtime globals can block progress; self-restore clears them.
-      $self = BuildGamestateString();
-      SimLoadGamestate($self, false);
-      sim_apply_action($chosen);
-      $actionsTaken++;
-      $after = ($currentTurn ?? 0) . "|" . ($turn[0] ?? '') . "|" . count($decisionQueue ?? []) . "|" . count($layers ?? []) . "|" . intval($GLOBALS['currentPlayer'] ?? 0) . "|" . ($combatChainState[$CCS_AttackTotalDamage] ?? 0) . "|" . count($combatChain ?? []);
-      if ($after === $prevState) {
+    $pre = BuildGamestateString();
+    $applied = false;
+    $maxCandidates = min(count($candidates), 20);
+    for ($ci = 0; $ci < $maxCandidates; $ci++) {
+      $cand = $candidates[$ci];
+      if ($ci > 0) SimLoadGamestate($pre, false);
+      if (!empty($cand['__dq_pass'])) {
         ob_start();
         if (function_exists('PassInput')) PassInput(false);
-        else ProcessInput(intval($GLOBALS['currentPlayer'] ?? 1), 99, "", "-", 0, "", true, "");
+        else if (function_exists('ContinueDecisionQueue')) ContinueDecisionQueue('Pass');
         ob_end_clean();
-        $after2 = ($currentTurn ?? 0) . "|" . ($turn[0] ?? '') . "|" . count($decisionQueue ?? []) . "|" . count($layers ?? []) . "|" . intval($GLOBALS['currentPlayer'] ?? 0) . "|" . ($combatChainState[$CCS_AttackTotalDamage] ?? 0) . "|" . count($combatChain ?? []);
-        if ($after2 === $prevState) break;
+      } else {
+        sim_apply_action($cand);
       }
+      $actionsTaken++;
+      $newState = ($currentTurn ?? 0) . "|" . ($turn[0] ?? '') . "|" . count($decisionQueue ?? []) . "|" . count($layers ?? []) . "|" . intval($GLOBALS['currentPlayer'] ?? 0) . "|" . ($combatChainState[$CCS_AttackTotalDamage] ?? 0) . "|" . count($combatChain ?? []);
+      if ($newState !== $prevState) { $applied = true; break; }
+    }
+    if (!$applied) {
+      SimLoadGamestate($pre, false);
+      ob_start();
+      if (function_exists('PassInput')) PassInput(false);
+      else ProcessInput(intval($GLOBALS['currentPlayer'] ?? 1), 99, "", "-", 0, "", true, "");
+      ob_end_clean();
+      $after2 = ($currentTurn ?? 0) . "|" . ($turn[0] ?? '') . "|" . count($decisionQueue ?? []) . "|" . count($layers ?? []) . "|" . intval($GLOBALS['currentPlayer'] ?? 0) . "|" . ($combatChainState[$CCS_AttackTotalDamage] ?? 0) . "|" . count($combatChain ?? []);
+      if ($after2 === $prevState) break;
     }
     $snap = BuildGamestateString();
     $GLOBALS['lastWrittenGamestate'] = $snap;
