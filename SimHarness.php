@@ -58,7 +58,7 @@ if (!function_exists('ParseGamestateString')) {
     $mpgBuiltFor = -1;
     $myStateBuiltFor = -1;
 
-    $gamestateContent = explode("\r\n", $gamestateContentRaw);
+    $gamestateContent = preg_split("/\r\n|\n|\r/", $gamestateContentRaw);
     $gamestateLineCount = count($gamestateContent);
     if ($gamestateLineCount < 60) {
       throw new RuntimeException("Gamestate too short: $gamestateLineCount lines");

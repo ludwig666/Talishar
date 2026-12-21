@@ -294,6 +294,14 @@ function UpdateMainPlayerGameStateInner()
 function SaveGamestateSnapshot($destination)
 {
   global $filepath, $lastWrittenGamestate;
+  if (!empty($GLOBALS['TalisharSimulationMode'])) {
+    $content = $lastWrittenGamestate ?? ($GLOBALS['SimGamestateString'] ?? null);
+    if ($content !== null && $content !== '') {
+      $GLOBALS['SimGamestateCache'][$destination] = $content;
+      return true;
+    }
+    return true; // no-op in sim
+  }
   if (isset($lastWrittenGamestate)) {
     return file_put_contents($destination, $lastWrittenGamestate) !== false;
   }

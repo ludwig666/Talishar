@@ -508,6 +508,13 @@ function AddTriggersToStack($preLayers = null)
 function ContinueDecisionQueue($lastResult = "")
 {
   global $decisionQueue, $turn, $currentPlayer, $makeCheckpoint, $layers, $dqVars, $dqState, $mainPlayer;
+  if (!empty($GLOBALS['TalisharSimulationMode'])) {
+    $GLOBALS['__dqSteps'] = ($GLOBALS['__dqSteps'] ?? 0) + 1;
+    if (($GLOBALS['__dqSteps'] ?? 0) > 5000) {
+      $GLOBALS['__dqSteps'] = 0;
+      return;
+    }
+  }
 
   $dqCount = count($decisionQueue);
   if ($dqCount == 0 || IsGamePhase($decisionQueue[0])) {

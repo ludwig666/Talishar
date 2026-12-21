@@ -317,7 +317,19 @@ function sim_random_playout(int $maxSteps = 2000, ?int $seed = null): array {
       }
       $actionsTaken++;
       $newState = ($currentTurn ?? 0) . "|" . ($turn[0] ?? '') . "|" . count($decisionQueue ?? []) . "|" . count($layers ?? []) . "|" . intval($GLOBALS['currentPlayer'] ?? 0) . "|" . ($combatChainState[$CCS_AttackTotalDamage] ?? 0) . "|" . count($combatChain ?? []);
-      if ($newState !== $prevState) { $applied = true; break; }
+      if ($newState !== $prevState) {
+        // Reject obvious dead-end states (e.g. P phase with no pitchable cards).
+        $deadEnd = false;
+        if (($turn[0] ?? '') === 'P') {
+          $nextLegal = sim_legal_actions();
+          $hasPitch = false;
+          foreach (($nextLegal['actions'] ?? []) as $a) {
+            if (($a['type'] ?? '') === 'pitch' && !empty($a['playable'])) { $hasPitch = true; break; }
+          }
+          if (!$hasPitch) $deadEnd = true;
+        }
+        if (!$deadEnd) { $applied = true; break; }
+      }
     }
     if (!$applied) {
       // Dead-end (e.g. unpayable P phase). Restore pre-action state and stop this line.
@@ -376,6 +388,14 @@ function sim_respond($payload): void {
   flush();
 }
 
+register_shutdown_function(function() {
+  $e = error_get_last();
+  if ($e && in_array($e['type'] ?? 0, [E_ERROR, E_CORE_ERROR, E_COMPILE_ERROR, E_USER_ERROR])) {
+    // fatal (including timeout)
+    fwrite(STDERR, "FATAL: {$e['message']} in {$e['file']}:{$e['line']}\n");
+  }
+});
+
 sim_respond(['ok' => true, 'type' => 'ready']);
 
 while (($line = fgets(STDIN)) !== false) {
@@ -384,6 +404,8 @@ while (($line = fgets(STDIN)) !== false) {
   $req = json_decode($line, true);
   if (!is_array($req)) { sim_respond(['ok' => false, 'error' => 'invalid_json']); continue; }
   $cmd = $req['cmd'] ?? '';
+  @set_time_limit(10);
+  $GLOBALS['__dqSteps'] = 0;
   try {
     switch ($cmd) {
       case 'ping':
@@ -478,6 +500,87 @@ while (($line = fgets(STDIN)) !== false) {
         $GLOBALS['lastWrittenGamestate'] = BuildGamestateString();
         $GLOBALS['SimGamestateString'] = $GLOBALS['lastWrittenGamestate'];
         sim_respond(['ok' => true, 'type' => 'pass', 'stdout' => $out, 'state' => sim_state_summary()]);
+        break;
+      case 'process_dq':
+        ob_start();
+        if (function_exists('IsDecisionQueueActive') && IsDecisionQueueActive() && function_exists('ContinueDecisionQueue')) {
+          ContinueDecisionQueue('');
+        } elseif (function_exists('ProcessDecisionQueue')) {
+          ProcessDecisionQueue();
+        } elseif (function_exists('ContinueDecisionQueue')) {
+          ContinueDecisionQueue('');
+        }
+        $out = ob_get_clean();
+        $GLOBALS['lastWrittenGamestate'] = BuildGamestateString();
+        $GLOBALS['SimGamestateString'] = $GLOBALS['lastWrittenGamestate'];
+        sim_respond(['ok' => true, 'type' => 'process_dq', 'stdout' => $out, 'state' => sim_state_summary()]);
+        break;
+      case 'pass_safe':
+        // Safer pass for sim: avoid some PassInput paths that can hang in D phase.
+        ob_start();
+        $did = false;
+        if (($turn[0] ?? '') === 'D' && ($turn[2] ?? '') === 'A' && count($decisionQueue ?? []) === 0) {
+          // Defender passes with no further blocks -> begin chain link resolution.
+          // Do not call ProcessDecisionQueue() in bulk (can hang); enqueue and let stepper process.
+          $turn[0] = 'M';
+          if (function_exists('ChainLinkBeginResolutionEffects')) ChainLinkBeginResolutionEffects();
+          AddDecisionQueue('RESOLVECHAINLINK', $mainPlayer, '-');
+          // process just one DQ step at a time
+          if (function_exists('ProcessDecisionQueue')) ProcessDecisionQueue();
+          $did = true;
+        }
+        if (!$did) {
+          if (function_exists('PassInput')) PassInput(false);
+          else ProcessInput(intval($currentPlayer ?? 1), 99, "", "-", 0, "", true, "");
+        }
+        $out = ob_get_clean();
+        $GLOBALS['lastWrittenGamestate'] = BuildGamestateString();
+        $GLOBALS['SimGamestateString'] = $GLOBALS['lastWrittenGamestate'];
+        sim_respond(['ok' => true, 'type' => 'pass_safe', 'stdout' => $out, 'state' => sim_state_summary()]);
+        break;
+      case 'tick':
+        ob_start();
+        if (function_exists('ProcessMacros')) ProcessMacros();
+        if (function_exists('CacheCombatResult')) CacheCombatResult();
+        $out = ob_get_clean();
+        $GLOBALS['lastWrittenGamestate'] = BuildGamestateString();
+        $GLOBALS['SimGamestateString'] = $GLOBALS['lastWrittenGamestate'];
+        sim_respond(['ok' => true, 'type' => 'tick', 'stdout' => $out, 'state' => sim_state_summary()]);
+        break;
+      case 'resolve_combat_safe':
+        ob_start();
+        $okResolve = false;
+        if (($turn[0] ?? '') === 'D' && ($turn[2] ?? '') === 'A' && count($decisionQueue ?? []) === 0 && count($combatChain ?? []) > 0) {
+          global $CCS_CombatDamageReplaced, $CCS_LinkTotalPower;
+          if (function_exists('BuildMainPlayerGameState')) BuildMainPlayerGameState();
+          $totalPower = 0; $totalDefense = 0; $powerModifiers = [];
+          if (function_exists('EvaluateCombatChain')) EvaluateCombatChain($totalPower, $totalDefense, $powerModifiers);
+          $damage = (function_exists('GetCombatChainState') && isset($CCS_CombatDamageReplaced) && GetCombatChainState($CCS_CombatDamageReplaced) == 1) ? 0 : ($totalPower - $totalDefense);
+          if ($damage < 0) $damage = 0;
+          // Minimal safe fallback to avoid ProcessDecisionQueue hang.
+          if ($damage > 0) {
+            if (function_exists('LoseHealth')) LoseHealth($damage, $defPlayer);
+            else {
+              // fallback: mutate health directly if globals exist
+              if ($defPlayer == 1 && isset($p1Health)) $p1Health -= $damage;
+              if ($defPlayer == 2 && isset($p2Health)) $p2Health -= $damage;
+            }
+            $defHp = function_exists('GetHealth') ? intval(GetHealth($defPlayer)) : 1;
+            if ($defHp <= 0 && ($winner ?? 0) == 0) $winner = $mainPlayer;
+          }
+          $combatChain = [];
+          $layers = [];
+          $decisionQueue = [];
+          $dqState[0] = "0";
+          $turn[0] = 'M';
+          $turn[2] = '-';
+          $currentPlayer = $mainPlayer;
+          $okResolve = true;
+        }
+        $out = ob_get_clean();
+        $GLOBALS['lastWrittenGamestate'] = BuildGamestateString();
+        $GLOBALS['SimGamestateString'] = $GLOBALS['lastWrittenGamestate'];
+        sim_respond(['ok' => true, 'type' => 'resolve_combat_safe', 'resolved' => $okResolve, 'stdout' => $out, 'state' => sim_state_summary()]);
         break;
       default:
         sim_respond(['ok' => false, 'error' => 'unknown_cmd', 'cmd' => $cmd]);
