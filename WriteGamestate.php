@@ -126,6 +126,12 @@ array_push($gamestateLines,
 
 $gamestateContent = implode("\r\n", $gamestateLines) . "\r\n";
 
+if (!empty($GLOBALS['TalisharSimulationMode'])) {
+  $lastWrittenGamestate = $gamestateContent;
+  $GLOBALS['SimGamestateString'] = $gamestateContent;
+  return;
+}
+
 $previousAbortSetting = ignore_user_abort(true);
 $previousTimeLimit = ini_get('max_execution_time');
 @set_time_limit(0);

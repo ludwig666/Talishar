@@ -19,11 +19,13 @@ function CardTurnLogJSON($log)
   return json_encode(json_decode($log, true) ?? []);
 }
 
-if(!is_numeric($gameName)) exit;
-if(!isset($filename) || !str_contains($filename, "gamestate.txt")) $filename = "./Games/" . $gameName . "/gamestate.txt";
-if(!isset($filepath)) $filepath = "./Games/" . $gameName . "/";
+if (!defined('TALISHAR_SKIP_PARSE_ON_INCLUDE')) {
+  if(!is_numeric($gameName)) exit;
+  if(!isset($filename) || !str_contains($filename, "gamestate.txt")) $filename = "./Games/" . $gameName . "/gamestate.txt";
+  if(!isset($filepath)) $filepath = "./Games/" . $gameName . "/";
 
-ParseGamestate($parseGamestateHistoricalStats ?? true);
+  ParseGamestate($parseGamestateHistoricalStats ?? true);
+}
 
 function GamestateSanitize($input)
 {
@@ -325,6 +327,7 @@ function WriteGamestateFileAtomic($filename, $content)
 function MakeGamestateBackup($filename = "gamestateBackup.txt")
 {
   global $filepath, $lastWrittenGamestate;
+  if (!empty($GLOBALS['TalisharSimulationMode'])) { $lastWrittenGamestate = $lastWrittenGamestate ?? ($GLOBALS['SimGamestateString'] ?? null); return; }
   if(!isset($lastWrittenGamestate) && !file_exists($filepath . "gamestate.txt")) WriteLog("Cannot copy gamestate file; it does not exist.");
 
   // Handle special backups (like preBlockBackup.txt, beginTurnGamestate.txt, etc.)

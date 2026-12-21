@@ -1,0 +1,429 @@
+<?php
+// Persistent in-process worker for MCTS/self-play.
+// Protocol: JSON lines on stdin -> JSON lines on stdout.
+// Commands: load, snapshot, restore, step, input, pass, state, ping, quit
+
+if (php_sapi_name() !== 'cli') { fwrite(STDERR, "CLI only\n"); exit(1); }
+
+define('TALISHAR_SKIP_PARSE_ON_INCLUDE', true);
+$GLOBALS['TalisharSimulationMode'] = true;
+$GLOBALS['TalisharSimCache'] = [];
+$GLOBALS['TalisharSimGamestateCache'] = [];
+$GLOBALS['TalisharSimLog'] = [];
+
+error_reporting(E_ALL & ~E_NOTICE & ~E_WARNING);
+
+$gameName = '999999999';
+$playerID = 3;
+$authKey = "";
+$skipWriteGamestate = false;
+$isSimulation = true;
+$MakeStartTurnBackup = false;
+$MakeStartGameBackup = false;
+$MakeHeroStartTurnBackup = false;
+$filepath = sys_get_temp_dir() . '/';
+$filename = $filepath . 'gamestate.txt';
+$p1Key = ""; $p2Key = "";
+$p1uid = "-"; $p2uid = "-"; $p1id = "-"; $p2id = "-";
+
+require_once __DIR__ . "/SimHarness.php";
+require_once __DIR__ . "/Constants.php";
+require_once __DIR__ . "/WriteLog.php";
+require_once __DIR__ . "/Libraries/SHMOPLibraries.php";
+require_once __DIR__ . "/Libraries/CoreLibraries.php";
+require_once __DIR__ . "/Libraries/ValidationLibraries.php";
+require_once __DIR__ . "/ParseGamestate.php";
+require_once __DIR__ . "/GameLogic.php";
+require_once __DIR__ . "/GameTerms.php";
+require_once __DIR__ . "/HostFiles/Redirector.php";
+require_once __DIR__ . "/Libraries/StatFunctions.php";
+require_once __DIR__ . "/Libraries/UILibraries.php";
+require_once __DIR__ . "/Libraries/PlayerSettings.php";
+require_once __DIR__ . "/Libraries/NetworkingLibraries.php";
+require_once __DIR__ . "/Libraries/CacheLibraries.php";
+require_once __DIR__ . "/Libraries/GameHealthLog.php";
+require_once __DIR__ . "/AI/CombatDummy.php";
+require_once __DIR__ . "/Libraries/HTTPLibraries.php";
+require_once __DIR__ . "/Libraries/ReplayLibraries.php";
+if (file_exists(__DIR__ . "/Libraries/DecisionQueueLibraries.php")) require_once __DIR__ . "/Libraries/DecisionQueueLibraries.php";
+if (file_exists(__DIR__ . "/DecisionQueue/DecisionQueueEffects.php")) require_once __DIR__ . "/DecisionQueue/DecisionQueueEffects.php";
+require_once __DIR__ . "/CardLogic.php";
+require_once __DIR__ . "/CardDictionary.php";
+require_once __DIR__ . "/CoreLogic.php";
+
+if (!function_exists('AddRustCountersAfterTurnZero')) { function AddRustCountersAfterTurnZero() {} }
+if (!function_exists('InvalidateGamestateCache')) { function InvalidateGamestateCache($gameName) {} }
+
+function sim_state_summary(): array {
+  global $winner, $currentTurn, $turn, $currentPlayer, $decisionQueue, $layers, $combatChain, $combatChainState, $playerHealths, $p1IsAI, $p2IsAI;
+  return [
+    'winner' => intval($winner ?? 0),
+    'turn' => intval($currentTurn ?? 0),
+    'phase' => $turn[0] ?? '',
+    'currentPlayer' => intval($currentPlayer ?? 0),
+    'dqCount' => count($decisionQueue ?? []),
+    'layersCount' => count($layers ?? []),
+    'combatChainCount' => count($combatChain ?? []),
+    'p1Health' => intval($playerHealths[0] ?? 0),
+    'p2Health' => intval($playerHealths[1] ?? 0),
+    'p1IsAI' => $p1IsAI ?? '0',
+    'p2IsAI' => $p2IsAI ?? '0',
+  ];
+}
+
+function SimIsPlayerChoiceDQ(string $cmd): bool {
+  $cmd = strtoupper($cmd);
+  $choiceKeywords = ['CHOOSE', 'MULTI', 'YESNO', 'BUTTONINPUT', 'INPUTCARDNAME', 'OK', 'MAY', 'PICK', 'OPT', 'SELECT', 'DECIDE'];
+  foreach ($choiceKeywords as $kw) {
+    if (strpos($cmd, $kw) !== false) return true;
+  }
+  // Some explicit ones
+  $explicit = ['PASS', 'REVERTTOBEGINNINGOFATURN', 'TAKEBACK'];
+  return in_array($cmd, $explicit, true);
+}
+
+function sim_legal_actions(): array {
+  global $turn, $currentPlayer, $decisionQueue, $dqVars, $layers, $combatChain, $p1Hand, $p2Hand, $p1Arsenal, $p2Arsenal, $p1CharEquip, $p2CharEquip, $dqState;
+  $player = intval($currentPlayer ?? 1);
+  $phase = $turn[0] ?? '';
+  $actions = [];
+  // Decision queue: only treat as player-input when DQ is active and head is a choice command.
+  if (count($decisionQueue ?? []) > 0) {
+    $isActive = function_exists('IsDecisionQueueActive') ? IsDecisionQueueActive() : (($dqState[0] ?? '0') == '1');
+    $dqCmd = $decisionQueue[0] ?? '';
+    $isChoice = SimIsPlayerChoiceDQ(strval($dqCmd));
+    $optionsRaw = $turn[2] ?? '';
+    $options = $optionsRaw === '' ? [] : explode(',', $optionsRaw);
+    $actions[] = ['type' => 'dq', 'player' => $player, 'active' => $isActive, 'isChoice' => $isChoice, 'dqCommand' => $dqCmd, 'options' => $options, 'optionsRaw' => $optionsRaw, 'turn2' => $optionsRaw];
+    $kind = ($isActive && $isChoice) ? 'decision_queue' : 'decision_queue_pending';
+    return ['ok' => true, 'phase' => $phase, 'player' => $player, 'kind' => $kind, 'actions' => $actions];
+  }
+
+  // No DQ: phase-driven actions.
+  $actions[] = ['type' => 'pass', 'mode' => 99, 'player' => $player];
+  // Main phase: enumerate playable hand cards (mode 27) and arsenal plays (mode 5) and character/equipment abilities (mode 3/4)
+  if ($phase === 'M' || $phase === 'ARS' || $phase === 'B' || $phase === 'A' || $phase === 'D' || $phase === 'P') {
+    $hand = $player == 1 ? ($p1Hand ?? []) : ($p2Hand ?? []);
+    $handCount = count($hand);
+    // hand stored as cardID, ...? in this engine hand is array of card IDs (1 per card) in some forms; use index-based.
+    for ($i = 0; $i < $handCount; $i++) {
+      $cardID = $hand[$i];
+      if ($cardID === '' || $cardID === '-') continue;
+      $restriction = null;
+      $playable = false;
+      if (function_exists('IsPlayable')) {
+        try { $playable = IsPlayable($cardID, $phase, 'HAND', $i, $restriction, $player); } catch (Throwable $e) { $playable = false; }
+      }
+      $actions[] = ['type' => 'hand', 'mode' => 27, 'player' => $player, 'index' => $i, 'cardID' => $cardID, 'playable' => $playable, 'restriction' => $restriction];
+    }
+    $arsenal = $player == 1 ? ($p1Arsenal ?? []) : ($p2Arsenal ?? []);
+    $arsenalCount = count($arsenal);
+    $arsenalPieces = function_exists('ArsenalPieces') ? ArsenalPieces() : 1;
+    for ($i = 0; $i < $arsenalCount; $i += $arsenalPieces) {
+      $cardID = $arsenal[$i] ?? '';
+      if ($cardID === '' || $cardID === '-') continue;
+      $restriction = null;
+      $playable = false;
+      if (function_exists('IsPlayable')) {
+        try { $playable = IsPlayable($cardID, $phase, 'ARS', $i, $restriction, $player); } catch (Throwable $e) { $playable = false; }
+      }
+      $actions[] = ['type' => 'arsenal', 'mode' => 5, 'player' => $player, 'index' => $i, 'cardID' => $cardID, 'playable' => $playable, 'restriction' => $restriction];
+    }
+    $char = $player == 1 ? ($p1CharEquip ?? []) : ($p2CharEquip ?? []);
+    $charCount = count($char);
+    $charPieces = function_exists('CharacterPieces') ? CharacterPieces() : 1;
+    for ($i = 0; $i < $charCount; $i += $charPieces) {
+      $cardID = $char[$i] ?? '';
+      if ($cardID === '' || $cardID === '-') continue;
+      $restriction = null;
+      $playable = false;
+      $isAbility = false;
+      if (function_exists('IsPlayable')) {
+        try { $playable = IsPlayable($cardID, $phase, 'CHAR', $i, $restriction, $player); } catch (Throwable $e) { $playable = false; }
+      }
+      // Expose character/equipment card slot; ability mode can vary, but mode 3 is common.
+      $actions[] = ['type' => 'character_or_equip', 'mode' => 3, 'player' => $player, 'index' => $i, 'cardID' => $cardID, 'playable' => $playable, 'restriction' => $restriction];
+    }
+  }
+  return ['ok' => true, 'phase' => $phase, 'player' => $player, 'kind' => 'phase', 'actions' => $actions];
+}
+
+function sim_auto_step(int $maxSteps = 100): array {
+  global $winner, $currentTurn, $turn, $currentPlayer, $decisionQueue, $layers, $combatChain, $combatChainState, $CCS_AttackTotalDamage, $p1IsAI, $p2IsAI;
+  $steps = 0;
+  $initialTurn = intval($currentTurn ?? 0);
+  while (($winner ?? 0) == 0 && $steps < $maxSteps) {
+    $steps++;
+    $prevState = ($currentTurn ?? 0) . "|" . ($turn[0] ?? '') . "|" . count($decisionQueue ?? []) . "|" . count($layers ?? []) . "|" . ($currentPlayer ?? 0) . "|" . ($combatChainState[$CCS_AttackTotalDamage] ?? 0) . "|" . count($combatChain ?? []);
+    if (function_exists('ProcessMacros')) ProcessMacros();
+    if (($winner ?? 0) != 0) break;
+    if (($p1IsAI ?? "0") == "1" || ($p2IsAI ?? "0") == "1" || ($turn[0] ?? "") == "DUMMY") {
+      if (function_exists('CombatDummyAI')) CombatDummyAI();
+      if (function_exists('EncounterAI')) EncounterAI();
+    }
+    if (function_exists('CacheCombatResult')) CacheCombatResult();
+    $newState = ($currentTurn ?? 0) . "|" . ($turn[0] ?? '') . "|" . count($decisionQueue ?? []) . "|" . count($layers ?? []) . "|" . ($currentPlayer ?? 0) . "|" . ($combatChainState[$CCS_AttackTotalDamage] ?? 0) . "|" . count($combatChain ?? []);
+    if ($newState === $prevState) {
+      $passPlayer = intval($currentPlayer ?? 1);
+      if ($passPlayer != 1 && $passPlayer != 2) $passPlayer = 1;
+      if (function_exists('PassInput')) {
+        PassInput(false);
+      } else {
+        ProcessInput($passPlayer, 99, "", "-", 0, "", true, "");
+      }
+      $afterPass = ($currentTurn ?? 0) . "|" . ($turn[0] ?? '') . "|" . count($decisionQueue ?? []) . "|" . count($layers ?? []) . "|" . ($currentPlayer ?? 0) . "|" . ($combatChainState[$CCS_AttackTotalDamage] ?? 0) . "|" . count($combatChain ?? []);
+      if ($afterPass === $prevState) break;
+    }
+    $snap = BuildGamestateString();
+    $GLOBALS['lastWrittenGamestate'] = $snap;
+    $GLOBALS['SimGamestateString'] = $snap;
+    $h = md5($snap);
+    if (isset($seen[$h])) { $repeats++; if ($repeats > 3) { $steps++; /*count*/ break; } }
+    else { $seen[$h] = 1; if (count($seen) > 5000) { $seen = array_slice($seen, -2000, null, true); } }
+  }
+  $stopped = ($winner ?? 0) != 0 ? 'winner' : ($steps >= $maxSteps ? 'max_steps' : (($repeats > 3) ? 'cycle' : 'no_progress'));
+  return [
+    'steps' => $steps,
+    'initialTurn' => $initialTurn,
+    'stopped_reason' => ($winner ?? 0) != 0 ? 'winner' : ($steps >= $maxSteps ? 'max_steps' : 'no_progress'),
+    'state' => sim_state_summary(),
+  ];
+}
+
+function sim_apply_action(array $action): array {
+  global $currentPlayer, $decisionQueue;
+  $player = intval($action['player'] ?? ($currentPlayer ?? 1));
+  if (($action['type'] ?? '') === 'dq') {
+    $option = strval($action['chosen'] ?? '');
+    ob_start();
+    // Many DQ choices are processed via button input mode 23.
+    $result = ProcessInput($player, 23, $option, "-", 0, "", true, "");
+    $out = ob_get_clean();
+    return ['ok'=>true,'applied'=>'dq','option'=>$option,'stdout'=>$out];
+  }
+  $mode = intval($action['mode'] ?? 99);
+  $index = strval($action['index'] ?? '');
+  $cardID = strval($action['cardID'] ?? '-');
+  if (($action['type'] ?? '') === 'pass' || $mode === 99) {
+    ob_start();
+    if (function_exists('PassInput')) PassInput(false); else ProcessInput($player, 99, "", "-", 0, "", true, "");
+    $out = ob_get_clean();
+    return ['ok'=>true,'applied'=>'pass','stdout'=>$out];
+  }
+  ob_start();
+  // For hand/arsenal/char actions, buttonInput is typically the index.
+  $result = ProcessInput($player, $mode, $index, $cardID, 0, "", true, "");
+  $out = ob_get_clean();
+  return ['ok'=>true,'applied'=>'input','mode'=>$mode,'index'=>$index,'cardID'=>$cardID,'stdout'=>$out];
+}
+
+function sim_random_playout(int $maxSteps = 2000, ?int $seed = null): array {
+  global $winner, $currentTurn, $turn, $decisionQueue, $layers, $combatChain, $combatChainState, $CCS_AttackTotalDamage;
+  if ($seed !== null) mt_srand($seed);
+  $steps = 0;
+  $actionsTaken = 0;
+  $initialTurn = intval($currentTurn ?? 0);
+  $seen = [];
+  $repeats = 0;
+  while (($winner ?? 0) == 0 && $steps < $maxSteps) {
+    $steps++;
+    $prevState = ($currentTurn ?? 0) . "|" . ($turn[0] ?? '') . "|" . count($decisionQueue ?? []) . "|" . count($layers ?? []) . "|" . intval($GLOBALS['currentPlayer'] ?? 0) . "|" . ($combatChainState[$CCS_AttackTotalDamage] ?? 0) . "|" . count($combatChain ?? []);
+
+    // Auto-resolve macros first
+    if (function_exists('ProcessMacros')) ProcessMacros();
+    if (($winner ?? 0) != 0) break;
+
+    // If DQ exists but is not waiting for player input, process it.
+    if (count($decisionQueue ?? []) > 0 && function_exists('IsDecisionQueueActive') && !IsDecisionQueueActive()) {
+      ob_start();
+      ProcessDecisionQueue();
+      ob_end_clean();
+      $actionsTaken++;
+      $newState = ($currentTurn ?? 0) . "|" . ($turn[0] ?? '') . "|" . count($decisionQueue ?? []) . "|" . count($layers ?? []) . "|" . intval($GLOBALS['currentPlayer'] ?? 0) . "|" . ($combatChainState[$CCS_AttackTotalDamage] ?? 0) . "|" . count($combatChain ?? []);
+      if ($newState !== $prevState) {
+        $GLOBALS['lastWrittenGamestate'] = BuildGamestateString();
+        $GLOBALS['SimGamestateString'] = $GLOBALS['lastWrittenGamestate'];
+        continue;
+      }
+    }
+
+    $legal = sim_legal_actions();
+    $kind = $legal['kind'] ?? 'phase';
+    $actions = $legal['actions'] ?? [];
+
+    $chosen = null;
+    if ($kind === 'decision_queue') {
+      $opts = $actions[0]['options'] ?? [];
+      $opts = array_values(array_filter($opts, fn($v) => $v !== '' && $v !== '-'));
+      if (count($opts) > 0) {
+        $pick = $opts[array_rand($opts)];
+        $chosen = ['type' => 'dq', 'player' => $legal['player'] ?? ($GLOBALS['currentPlayer'] ?? 1), 'chosen' => $pick];
+      } else {
+        // No explicit options exposed; try to continue/pass.
+        $chosen = ['type' => 'dq', 'player' => $legal['player'] ?? ($GLOBALS['currentPlayer'] ?? 1), 'chosen' => 'Pass'];
+      }
+    } elseif ($kind === 'decision_queue_pending') {
+      // Pending internal DQ - process it.
+      if (function_exists('ProcessDecisionQueue')) {
+        ob_start(); ProcessDecisionQueue(); ob_end_clean();
+      } else {
+        ob_start(); ContinueDecisionQueue(''); ob_end_clean();
+      }
+      $actionsTaken++;
+      $GLOBALS['lastWrittenGamestate'] = BuildGamestateString();
+      $GLOBALS['SimGamestateString'] = $GLOBALS['lastWrittenGamestate'];
+      continue;
+    } else {
+      $playable = array_values(array_filter($actions, fn($a) => ($a['type'] ?? '') !== 'pass' && !empty($a['playable'])));
+      if (count($playable) > 0) {
+        $chosen = $playable[array_rand($playable)];
+      } else {
+        $chosen = ['type' => 'pass', 'player' => $legal['player'] ?? ($GLOBALS['currentPlayer'] ?? 1), 'mode' => 99];
+      }
+    }
+
+    sim_apply_action($chosen);
+    $actionsTaken++;
+
+    $newState = ($currentTurn ?? 0) . "|" . ($turn[0] ?? '') . "|" . count($decisionQueue ?? []) . "|" . count($layers ?? []) . "|" . intval($GLOBALS['currentPlayer'] ?? 0) . "|" . ($combatChainState[$CCS_AttackTotalDamage] ?? 0) . "|" . count($combatChain ?? []);
+    if ($newState === $prevState) {
+      // Fallback: try pass once, then stop if still stuck.
+      ob_start();
+      if (function_exists('PassInput')) PassInput(false);
+      else ProcessInput(intval($GLOBALS['currentPlayer'] ?? 1), 99, "", "-", 0, "", true, "");
+      ob_end_clean();
+      $after = ($currentTurn ?? 0) . "|" . ($turn[0] ?? '') . "|" . count($decisionQueue ?? []) . "|" . count($layers ?? []) . "|" . intval($GLOBALS['currentPlayer'] ?? 0) . "|" . ($combatChainState[$CCS_AttackTotalDamage] ?? 0) . "|" . count($combatChain ?? []);
+      if ($after === $prevState) break;
+    }
+    $snap = BuildGamestateString();
+    $GLOBALS['lastWrittenGamestate'] = $snap;
+    $GLOBALS['SimGamestateString'] = $snap;
+    $h = md5($snap);
+    if (isset($seen[$h])) { $repeats++; if ($repeats > 3) { $steps++; /*count*/ break; } }
+    else { $seen[$h] = 1; if (count($seen) > 5000) { $seen = array_slice($seen, -2000, null, true); } }
+  }
+  $stopped = ($winner ?? 0) != 0 ? 'winner' : ($steps >= $maxSteps ? 'max_steps' : (($repeats > 3) ? 'cycle' : 'no_progress'));
+  return [
+    'steps' => $steps,
+    'actionsTaken' => $actionsTaken,
+    'initialTurn' => $initialTurn,
+    'stopped_reason' => $stopped,
+    'state' => sim_state_summary(),
+  ];
+}
+
+function sim_respond($payload): void {
+  echo json_encode($payload, JSON_UNESCAPED_SLASHES) . "\n";
+  flush();
+}
+
+sim_respond(['ok' => true, 'type' => 'ready']);
+
+while (($line = fgets(STDIN)) !== false) {
+  $line = trim($line);
+  if ($line === '') continue;
+  $req = json_decode($line, true);
+  if (!is_array($req)) { sim_respond(['ok' => false, 'error' => 'invalid_json']); continue; }
+  $cmd = $req['cmd'] ?? '';
+  try {
+    switch ($cmd) {
+      case 'ping':
+        sim_respond(['ok' => true, 'type' => 'pong']);
+        break;
+      case 'quit':
+      case 'exit':
+        sim_respond(['ok' => true, 'type' => 'bye']);
+        exit(0);
+      case 'load':
+        $gs = $req['gamestate'] ?? '';
+        if ($gs === '' && isset($req['path'])) $gs = file_get_contents($req['path']) ?: '';
+        if ($gs === '') { sim_respond(['ok' => false, 'error' => 'missing_gamestate']); break; }
+        $GLOBALS['TalisharSimulationMode'] = true;
+        $GLOBALS['lastWrittenGamestate'] = $gs;
+        ParseGamestateString($gs, !empty($req['parseStats']));
+        $gameName = $req['gameName'] ?? $gameName;
+        $GLOBALS['gameName'] = $gameName;
+        $playerID = 3;
+        sim_respond(['ok' => true, 'type' => 'loaded', 'state' => sim_state_summary()]);
+        break;
+      case 'snapshot':
+        $snap = BuildGamestateString();
+        sim_respond(['ok' => true, 'type' => 'snapshot', 'gamestate' => $snap, 'state' => sim_state_summary()]);
+        break;
+      case 'restore':
+        $gs = $req['gamestate'] ?? '';
+        if ($gs === '') { sim_respond(['ok' => false, 'error' => 'missing_gamestate']); break; }
+        SimLoadGamestate($gs, !empty($req['parseStats']));
+        sim_respond(['ok' => true, 'type' => 'restored', 'state' => sim_state_summary()]);
+        break;
+      case 'state':
+        sim_respond(['ok' => true, 'type' => 'state', 'state' => sim_state_summary()]);
+        break;
+      case 'debug':
+        $vars = [];
+        foreach (['turn','decisionQueue','dqState','dqVars','layers','combatChain','currentPlayer','mainPlayer','defPlayer'] as $k) $vars[$k] = $GLOBALS[$k] ?? null;
+        sim_respond(['ok'=>true,'type'=>'debug','vars'=>$vars]);
+        break;
+      case 'set_ai':
+        $p = intval($req['player'] ?? 0);
+        $v = strval($req['value'] ?? '1');
+        if ($p == 1) $p1IsAI = $v;
+        if ($p == 2) $p2IsAI = $v;
+        sim_respond(['ok'=>true,'type'=>'set_ai','state'=>sim_state_summary()]);
+        break;
+      case 'legal_actions':
+        $r = sim_legal_actions();
+        $r['type'] = 'legal_actions';
+        sim_respond($r);
+        break;
+      case 'step':
+        $max = intval($req['max'] ?? 100);
+        $start = microtime(true);
+        $r = sim_auto_step($max);
+        $r['ok'] = true;
+        $r['type'] = 'step';
+        $r['elapsed_sec'] = round(microtime(true) - $start, 6);
+        sim_respond($r);
+        break;
+      case 'random_playout':
+        $max = intval($req['max'] ?? 2000);
+        $seed = isset($req['seed']) ? intval($req['seed']) : null;
+        $start = microtime(true);
+        $r = sim_random_playout($max, $seed);
+        $r['ok'] = true;
+        $r['type'] = 'random_playout';
+        $r['elapsed_sec'] = round(microtime(true) - $start, 6);
+        sim_respond($r);
+        break;
+      case 'input':
+        $p = intval($req['playerID'] ?? ($currentPlayer ?? 1));
+        $mode = intval($req['mode'] ?? 0);
+        $buttonInput = $req['buttonInput'] ?? '';
+        $cardID = $req['cardID'] ?? '';
+        $chkCount = intval($req['chkCount'] ?? 0);
+        $chkInput = is_array($req['chkInput'] ?? null) ? $req['chkInput'] : [];
+        $inputText = $req['inputText'] ?? '';
+        ob_start();
+        $result = ProcessInput($p, $mode, $buttonInput, $cardID, $chkCount, $chkInput, true, $inputText);
+        $out = ob_get_clean();
+        $GLOBALS['lastWrittenGamestate'] = BuildGamestateString();
+        $GLOBALS['SimGamestateString'] = $GLOBALS['lastWrittenGamestate'];
+        sim_respond(['ok' => true, 'type' => 'input', 'result' => $result, 'stdout' => $out, 'state' => sim_state_summary()]);
+        break;
+      case 'pass':
+        $p = intval($req['playerID'] ?? ($currentPlayer ?? 1));
+        ob_start();
+        if (function_exists('PassInput')) PassInput(false);
+        else ProcessInput($p, 99, "", "-", 0, "", true, "");
+        $out = ob_get_clean();
+        $GLOBALS['lastWrittenGamestate'] = BuildGamestateString();
+        $GLOBALS['SimGamestateString'] = $GLOBALS['lastWrittenGamestate'];
+        sim_respond(['ok' => true, 'type' => 'pass', 'stdout' => $out, 'state' => sim_state_summary()]);
+        break;
+      default:
+        sim_respond(['ok' => false, 'error' => 'unknown_cmd', 'cmd' => $cmd]);
+    }
+  } catch (Throwable $e) {
+    sim_respond(['ok' => false, 'error' => $e->getMessage(), 'error_type' => get_class($e), 'file' => $e->getFile(), 'line' => $e->getLine(), 'cmd' => $cmd]);
+  }
+}

@@ -74,6 +74,7 @@ function FlushLogBuffer()
 function WriteLog($text, $playerColor = 0, $highlight=false, $path="./", $highlightColor="brown")
 {
   global $gameName;
+  if (!empty($GLOBALS['TalisharSimulationMode'])) return;
   switch ($highlightColor) {
     case "darkpurple": $highlightColor = "#1c0333"; break;
     case "darkgreen": $highlightColor = "#005900"; break;

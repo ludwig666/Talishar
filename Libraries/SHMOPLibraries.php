@@ -29,6 +29,7 @@ if (!defined('LOBBY_DISCONNECT_TIMEOUT_MS')) define('LOBBY_DISCONNECT_TIMEOUT_MS
 function WriteCache($name, $data)
 {
   if ($name == 0) return;
+  if (!empty($GLOBALS['TalisharSimulationMode'])) { $GLOBALS['TalisharSimCache'][$name] = trim($data); return; }
   $serData = serialize(trim($data));
   // 0666: segments must stay writable even if first created by a root CLI
   // script — 0644 left Apache unable to update the cache (game stuck forever).
@@ -45,6 +46,7 @@ function WriteCache($name, $data)
 function WriteGamestateCache($name, $data)
 {
   if ($name == 0) return;
+  if (!empty($GLOBALS['TalisharSimulationMode'])) { $GLOBALS['TalisharSimGamestateCache'][$name] = trim($data); return; }
   $serData = serialize(trim($data));
   $needed = strlen($serData) + 16; // payload + seqlock header
   $key = GamestateID($name);
@@ -79,6 +81,7 @@ function WriteGamestateCache($name, $data)
 
 function ReadGamestateCache($name)
 {
+  if (!empty($GLOBALS['TalisharSimulationMode'])) return $GLOBALS['TalisharSimGamestateCache'][$name] ?? "";
   $key = GamestateID($name);
   for ($try = 0; $try < 10; $try++) {
     $id = @shmop_open($key, "a", 0, 0);
@@ -115,6 +118,7 @@ function ReadGamestateCache($name)
 function ReadCache($name)
 {
   if ($name == 0) return "";
+  if (!empty($GLOBALS['TalisharSimulationMode'])) return $GLOBALS['TalisharSimCache'][$name] ?? "";
   $data = ShmopReadCache($name);
   if (empty($data)) return "";
   $unserialized = @unserialize($data);
@@ -123,6 +127,7 @@ function ReadCache($name)
 
 function ShmopReadCache($name)
 {
+  if (!empty($GLOBALS['TalisharSimulationMode'])) return serialize($GLOBALS['TalisharSimCache'][$name] ?? "");
   if (!trim($name)) {
     return "";
   }
@@ -257,6 +262,7 @@ function IsRelaxedTimerGame($gameName)
 
 function GamestateUpdated($gameName, $resetTimer = true)
 {
+  if (!empty($GLOBALS['TalisharSimulationMode'])) return;
   if (function_exists('FlushLogBuffer')) FlushLogBuffer();
   $cache = ReadCache($gameName);
   $cacheArr = explode("!", $cache);
