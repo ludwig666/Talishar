@@ -235,6 +235,8 @@ function sim_random_playout(int $maxSteps = 2000, ?int $seed = null): array {
   $initialTurn = intval($currentTurn ?? 0);
   $seen = [];
   $repeats = 0;
+  $history = [];
+  $deadEnds = 0;
   while (($winner ?? 0) == 0 && $steps < $maxSteps) {
     $steps++;
     $prevState = ($currentTurn ?? 0) . "|" . ($turn[0] ?? '') . "|" . count($decisionQueue ?? []) . "|" . count($layers ?? []) . "|" . intval($GLOBALS['currentPlayer'] ?? 0) . "|" . ($combatChainState[$CCS_AttackTotalDamage] ?? 0) . "|" . count($combatChain ?? []);
@@ -293,7 +295,10 @@ function sim_random_playout(int $maxSteps = 2000, ?int $seed = null): array {
       $playable = array_values(array_filter($actions, fn($a) => ($a['type'] ?? '') !== 'pass' && !empty($a['playable'])));
       shuffle($playable);
       foreach ($playable as $a) $candidates[] = $a;
-      $candidates[] = ['type' => 'pass', 'player' => $legal['player'] ?? ($GLOBALS['currentPlayer'] ?? 1), 'mode' => 99];
+      // In pitch phase with no pitchable cards, this is usually an unpayable action dead-end.
+      if (!($phase === 'P' && count($playable) === 0)) {
+        $candidates[] = ['type' => 'pass', 'player' => $legal['player'] ?? ($GLOBALS['currentPlayer'] ?? 1), 'mode' => 99];
+      }
     }
 
     $pre = BuildGamestateString();
@@ -315,13 +320,25 @@ function sim_random_playout(int $maxSteps = 2000, ?int $seed = null): array {
       if ($newState !== $prevState) { $applied = true; break; }
     }
     if (!$applied) {
+      // Dead-end (e.g. unpayable P phase). Backtrack to an earlier snapshot.
       SimLoadGamestate($pre, false);
+      $deadEnds++;
+      if ($deadEnds <= 50 && count($history) > 1) {
+        $back = min(5, count($history) - 1);
+        $restoreIdx = count($history) - 1 - $back;
+        SimLoadGamestate($history[$restoreIdx], false);
+        $history = array_slice($history, 0, $restoreIdx + 1);
+        continue;
+      }
       ob_start();
       if (function_exists('PassInput')) PassInput(false);
       else ProcessInput(intval($GLOBALS['currentPlayer'] ?? 1), 99, "", "-", 0, "", true, "");
       ob_end_clean();
       $after2 = ($currentTurn ?? 0) . "|" . ($turn[0] ?? '') . "|" . count($decisionQueue ?? []) . "|" . count($layers ?? []) . "|" . intval($GLOBALS['currentPlayer'] ?? 0) . "|" . ($combatChainState[$CCS_AttackTotalDamage] ?? 0) . "|" . count($combatChain ?? []);
       if ($after2 === $prevState) break;
+    } else {
+      $history[] = $pre;
+      if (count($history) > 200) $history = array_slice($history, -100);
     }
     $snap = BuildGamestateString();
     $GLOBALS['lastWrittenGamestate'] = $snap;
@@ -331,12 +348,30 @@ function sim_random_playout(int $maxSteps = 2000, ?int $seed = null): array {
     else { $seen[$h] = 1; if (count($seen) > 5000) { $seen = array_slice($seen, -2000, null, true); } }
   }
   $stopped = ($winner ?? 0) != 0 ? 'winner' : ($steps >= $maxSteps ? 'max_steps' : (($repeats > 3) ? 'cycle' : 'no_progress'));
+  $debug = null;
+  if ($stopped !== 'winner' && $stopped !== 'max_steps') {
+    $legal = sim_legal_actions();
+    $debug = [
+      'turn' => $GLOBALS['turn'] ?? null,
+      'dq' => $GLOBALS['decisionQueue'] ?? null,
+      'dqState' => $GLOBALS['dqState'] ?? null,
+      'layers' => array_slice($GLOBALS['layers'] ?? [], 0, 20),
+      'combatChain' => array_slice($GLOBALS['combatChain'] ?? [], 0, 20),
+      'currentPlayer' => $GLOBALS['currentPlayer'] ?? null,
+      'mainPlayer' => $GLOBALS['mainPlayer'] ?? null,
+      'defPlayer' => $GLOBALS['defPlayer'] ?? null,
+      'legal' => $legal,
+      'hand1' => $GLOBALS['p1Hand'] ?? [],
+      'hand2' => $GLOBALS['p2Hand'] ?? [],
+    ];
+  }
   return [
     'steps' => $steps,
     'actionsTaken' => $actionsTaken,
     'initialTurn' => $initialTurn,
     'stopped_reason' => $stopped,
     'state' => sim_state_summary(),
+    'debug' => $debug,
   ];
 }
 
