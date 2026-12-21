@@ -339,6 +339,9 @@ function sim_random_playout(int $maxSteps = 2000, ?int $seed = null): array {
     } else {
       $history[] = $pre;
       if (count($history) > 200) $history = array_slice($history, -100);
+      // Settle auto steps after a real choice.
+      if (function_exists('ProcessMacros')) { ob_start(); ProcessMacros(); ob_end_clean(); }
+      if (function_exists('CacheCombatResult')) { ob_start(); CacheCombatResult(); ob_end_clean(); }
     }
     $snap = BuildGamestateString();
     $GLOBALS['lastWrittenGamestate'] = $snap;
