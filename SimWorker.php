@@ -105,16 +105,22 @@ function sim_legal_actions(): array {
   if ($phase === 'M' || $phase === 'ARS' || $phase === 'B' || $phase === 'A' || $phase === 'D' || $phase === 'P') {
     $hand = $player == 1 ? ($p1Hand ?? []) : ($p2Hand ?? []);
     $handCount = count($hand);
-    // hand stored as cardID, ...? in this engine hand is array of card IDs (1 per card) in some forms; use index-based.
+    $playedCardIndex = ($phase === 'P') ? intval($turn[5] ?? -1) : -1;
+    $playedCardName = ($phase === 'P') ? ($turn[3] ?? '') : '';
     for ($i = 0; $i < $handCount; $i++) {
       $cardID = $hand[$i];
       if ($cardID === '' || $cardID === '-') continue;
       $restriction = null;
       $playable = false;
-      if (function_exists('IsPlayable')) {
-        try { $playable = IsPlayable($cardID, $phase, 'HAND', $i, $restriction, $player); } catch (Throwable $e) { $playable = false; }
+      if ($phase === 'P') {
+        // Pitch phase: pitch any hand card except the card being played.
+        $playable = !($i === $playedCardIndex && $cardID === $playedCardName);
+      } else {
+        if (function_exists('IsPlayable')) {
+          try { $playable = IsPlayable($cardID, $phase, 'HAND', $i, $restriction, $player); } catch (Throwable $e) { $playable = false; }
+        }
       }
-      $actions[] = ['type' => 'hand', 'mode' => 27, 'player' => $player, 'index' => $i, 'cardID' => $cardID, 'playable' => $playable, 'restriction' => $restriction];
+      $actions[] = ['type' => ($phase === 'P' ? 'pitch' : 'hand'), 'mode' => 27, 'player' => $player, 'index' => $i, 'cardID' => $cardID, 'playable' => $playable, 'restriction' => $restriction];
     }
     $arsenal = $player == 1 ? ($p1Arsenal ?? []) : ($p2Arsenal ?? []);
     $arsenalCount = count($arsenal);
@@ -129,20 +135,20 @@ function sim_legal_actions(): array {
       }
       $actions[] = ['type' => 'arsenal', 'mode' => 5, 'player' => $player, 'index' => $i, 'cardID' => $cardID, 'playable' => $playable, 'restriction' => $restriction];
     }
-    $char = $player == 1 ? ($p1CharEquip ?? []) : ($p2CharEquip ?? []);
-    $charCount = count($char);
-    $charPieces = function_exists('CharacterPieces') ? CharacterPieces() : 1;
-    for ($i = 0; $i < $charCount; $i += $charPieces) {
-      $cardID = $char[$i] ?? '';
-      if ($cardID === '' || $cardID === '-') continue;
-      $restriction = null;
-      $playable = false;
-      $isAbility = false;
-      if (function_exists('IsPlayable')) {
-        try { $playable = IsPlayable($cardID, $phase, 'CHAR', $i, $restriction, $player); } catch (Throwable $e) { $playable = false; }
+    if ($phase !== 'P') {
+      $char = $player == 1 ? ($p1CharEquip ?? []) : ($p2CharEquip ?? []);
+      $charCount = count($char);
+      $charPieces = function_exists('CharacterPieces') ? CharacterPieces() : 1;
+      for ($i = 0; $i < $charCount; $i += $charPieces) {
+        $cardID = $char[$i] ?? '';
+        if ($cardID === '' || $cardID === '-') continue;
+        $restriction = null;
+        $playable = false;
+        if (function_exists('IsPlayable')) {
+          try { $playable = IsPlayable($cardID, $phase, 'CHAR', $i, $restriction, $player); } catch (Throwable $e) { $playable = false; }
+        }
+        $actions[] = ['type' => 'character_or_equip', 'mode' => 3, 'player' => $player, 'index' => $i, 'cardID' => $cardID, 'playable' => $playable, 'restriction' => $restriction];
       }
-      // Expose character/equipment card slot; ability mode can vary, but mode 3 is common.
-      $actions[] = ['type' => 'character_or_equip', 'mode' => 3, 'player' => $player, 'index' => $i, 'cardID' => $cardID, 'playable' => $playable, 'restriction' => $restriction];
     }
   }
   return ['ok' => true, 'phase' => $phase, 'player' => $player, 'kind' => 'phase', 'actions' => $actions];
@@ -306,13 +312,20 @@ function sim_random_playout(int $maxSteps = 2000, ?int $seed = null): array {
 
     $newState = ($currentTurn ?? 0) . "|" . ($turn[0] ?? '') . "|" . count($decisionQueue ?? []) . "|" . count($layers ?? []) . "|" . intval($GLOBALS['currentPlayer'] ?? 0) . "|" . ($combatChainState[$CCS_AttackTotalDamage] ?? 0) . "|" . count($combatChain ?? []);
     if ($newState === $prevState) {
-      // Fallback: try pass once, then stop if still stuck.
-      ob_start();
-      if (function_exists('PassInput')) PassInput(false);
-      else ProcessInput(intval($GLOBALS['currentPlayer'] ?? 1), 99, "", "-", 0, "", true, "");
-      ob_end_clean();
+      // Dirty runtime globals can block progress; self-restore clears them.
+      $self = BuildGamestateString();
+      SimLoadGamestate($self, false);
+      sim_apply_action($chosen);
+      $actionsTaken++;
       $after = ($currentTurn ?? 0) . "|" . ($turn[0] ?? '') . "|" . count($decisionQueue ?? []) . "|" . count($layers ?? []) . "|" . intval($GLOBALS['currentPlayer'] ?? 0) . "|" . ($combatChainState[$CCS_AttackTotalDamage] ?? 0) . "|" . count($combatChain ?? []);
-      if ($after === $prevState) break;
+      if ($after === $prevState) {
+        ob_start();
+        if (function_exists('PassInput')) PassInput(false);
+        else ProcessInput(intval($GLOBALS['currentPlayer'] ?? 1), 99, "", "-", 0, "", true, "");
+        ob_end_clean();
+        $after2 = ($currentTurn ?? 0) . "|" . ($turn[0] ?? '') . "|" . count($decisionQueue ?? []) . "|" . count($layers ?? []) . "|" . intval($GLOBALS['currentPlayer'] ?? 0) . "|" . ($combatChainState[$CCS_AttackTotalDamage] ?? 0) . "|" . count($combatChain ?? []);
+        if ($after2 === $prevState) break;
+      }
     }
     $snap = BuildGamestateString();
     $GLOBALS['lastWrittenGamestate'] = $snap;
