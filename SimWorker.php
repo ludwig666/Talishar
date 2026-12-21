@@ -77,8 +77,8 @@ function SimIsPlayerChoiceDQ(string $cmd): bool {
   foreach ($choiceKeywords as $kw) {
     if (strpos($cmd, $kw) !== false) return true;
   }
-  // Some explicit ones
-  $explicit = ['PASS', 'REVERTTOBEGINNINGOFATURN', 'TAKEBACK'];
+  // Some explicit ones / action windows where passing is a valid player action
+  $explicit = ['PASS', 'REVERTTOBEGINNINGOFATURN', 'TAKEBACK', 'INSTANT', 'INSTANTSTEP'];
   return in_array($cmd, $explicit, true);
 }
 
@@ -253,9 +253,20 @@ function sim_random_playout(int $maxSteps = 2000, ?int $seed = null): array {
 
     $chosen = null;
     if ($kind === 'decision_queue') {
+      $dqCmd = strval($actions[0]['dqCommand'] ?? '');
       $opts = $actions[0]['options'] ?? [];
       $opts = array_values(array_filter($opts, fn($v) => $v !== '' && $v !== '-'));
-      if (count($opts) > 0) {
+      if (strtoupper($dqCmd) === 'INSTANT' || strtoupper($dqCmd) === 'INSTANTSTEP') {
+        // Instant window: passing is the safe default action.
+        ob_start();
+        if (function_exists('PassInput')) PassInput(false);
+        else if (function_exists('ContinueDecisionQueue')) ContinueDecisionQueue('Pass');
+        ob_end_clean();
+        $actionsTaken++;
+        $GLOBALS['lastWrittenGamestate'] = BuildGamestateString();
+        $GLOBALS['SimGamestateString'] = $GLOBALS['lastWrittenGamestate'];
+        continue;
+      } elseif (count($opts) > 0) {
         $pick = $opts[array_rand($opts)];
         $chosen = ['type' => 'dq', 'player' => $legal['player'] ?? ($GLOBALS['currentPlayer'] ?? 1), 'chosen' => $pick];
       } else {
@@ -264,11 +275,15 @@ function sim_random_playout(int $maxSteps = 2000, ?int $seed = null): array {
       }
     } elseif ($kind === 'decision_queue_pending') {
       // Pending internal DQ - process it.
-      if (function_exists('ProcessDecisionQueue')) {
-        ob_start(); ProcessDecisionQueue(); ob_end_clean();
+      ob_start();
+      if (function_exists('IsDecisionQueueActive') && IsDecisionQueueActive() && function_exists('ContinueDecisionQueue')) {
+        ContinueDecisionQueue('');
+      } elseif (function_exists('ProcessDecisionQueue')) {
+        ProcessDecisionQueue();
       } else {
-        ob_start(); ContinueDecisionQueue(''); ob_end_clean();
+        if (function_exists('ContinueDecisionQueue')) ContinueDecisionQueue('');
       }
+      ob_end_clean();
       $actionsTaken++;
       $GLOBALS['lastWrittenGamestate'] = BuildGamestateString();
       $GLOBALS['SimGamestateString'] = $GLOBALS['lastWrittenGamestate'];
