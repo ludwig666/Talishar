@@ -87,15 +87,15 @@ function sim_legal_actions(): array {
   $player = intval($currentPlayer ?? 1);
   $phase = $turn[0] ?? '';
   $actions = [];
+  $isActive = function_exists('IsDecisionQueueActive') ? IsDecisionQueueActive() : (($dqState[0] ?? '0') == '1');
   // Decision queue: only treat as player-input when DQ is active and head is a choice command.
-  if (count($decisionQueue ?? []) > 0) {
-    $isActive = function_exists('IsDecisionQueueActive') ? IsDecisionQueueActive() : (($dqState[0] ?? '0') == '1');
+  if (count($decisionQueue ?? []) > 0 || $isActive) {
     $dqCmd = $decisionQueue[0] ?? '';
-    $isChoice = SimIsPlayerChoiceDQ(strval($dqCmd));
+    $isChoice = $dqCmd !== '' && SimIsPlayerChoiceDQ(strval($dqCmd));
     $optionsRaw = $turn[2] ?? '';
     $options = $optionsRaw === '' ? [] : explode(',', $optionsRaw);
     $actions[] = ['type' => 'dq', 'player' => $player, 'active' => $isActive, 'isChoice' => $isChoice, 'dqCommand' => $dqCmd, 'options' => $options, 'optionsRaw' => $optionsRaw, 'turn2' => $optionsRaw];
-    $kind = ($isActive && $isChoice) ? 'decision_queue' : 'decision_queue_pending';
+    $kind = ($isActive && $isChoice && count($decisionQueue ?? []) > 0) ? 'decision_queue' : 'decision_queue_pending';
     return ['ok' => true, 'phase' => $phase, 'player' => $player, 'kind' => $kind, 'actions' => $actions];
   }
 
