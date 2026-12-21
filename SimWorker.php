@@ -559,15 +559,11 @@ while (($line = fgets(STDIN)) !== false) {
           if ($damage < 0) $damage = 0;
           // Minimal safe fallback to avoid ProcessDecisionQueue hang.
           if ($damage > 0) {
-            if (function_exists('LoseHealth')) LoseHealth($damage, $defPlayer);
-            else {
-              // fallback: mutate health directly if globals exist
-              if ($defPlayer == 1 && isset($p1Health)) $p1Health -= $damage;
-              if ($defPlayer == 2 && isset($p2Health)) $p2Health -= $damage;
-            }
-            $defHp = function_exists('GetHealth') ? intval(GetHealth($defPlayer)) : 1;
-            if ($defHp <= 0 && ($winner ?? 0) == 0) $winner = $mainPlayer;
+            $idx = ($defPlayer == 1) ? 0 : 1;
+            if (isset($playerHealths[$idx])) $playerHealths[$idx] = intval($playerHealths[$idx]) - $damage;
           }
+          if (intval($playerHealths[0] ?? 1) <= 0 && ($winner ?? 0) == 0) $winner = 2;
+          if (intval($playerHealths[1] ?? 1) <= 0 && ($winner ?? 0) == 0) $winner = 1;
           $combatChain = [];
           $layers = [];
           $decisionQueue = [];
