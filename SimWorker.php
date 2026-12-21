@@ -71,6 +71,22 @@ function sim_state_summary(): array {
   ];
 }
 
+$GLOBALS['__simSnapshots'] = $GLOBALS['__simSnapshots'] ?? [];
+$GLOBALS['__simSnapshotSeq'] = $GLOBALS['__simSnapshotSeq'] ?? 0;
+
+function sim_snapshot_store(?string $id = null): array {
+  $gs = BuildGamestateString();
+  $id = $id ?: ('s' . (++$GLOBALS['__simSnapshotSeq']));
+  $GLOBALS['__simSnapshots'][$id] = $gs;
+  return ['id' => $id, 'gamestate' => $gs];
+}
+
+function sim_snapshot_restore(string $id): bool {
+  if (!isset($GLOBALS['__simSnapshots'][$id])) return false;
+  SimLoadGamestate($GLOBALS['__simSnapshots'][$id], false);
+  return true;
+}
+
 function SimIsPlayerChoiceDQ(string $cmd): bool {
   $cmd = strtoupper($cmd);
   $choiceKeywords = ['CHOOSE', 'MULTI', 'YESNO', 'BUTTONINPUT', 'INPUTCARDNAME', 'OK', 'MAY', 'PICK', 'OPT', 'SELECT', 'DECIDE'];
@@ -199,10 +215,22 @@ function sim_auto_step(int $maxSteps = 100): array {
 function sim_apply_action(array $action): array {
   global $currentPlayer, $decisionQueue;
   $player = intval($action['player'] ?? ($currentPlayer ?? 1));
-  if (($action['type'] ?? '') === 'dq') {
+  $type = strval($action['type'] ?? '');
+  if ($type === '__process_dq__' || $type === 'process_dq') {
+    ob_start();
+    if (function_exists('IsDecisionQueueActive') && IsDecisionQueueActive() && function_exists('ContinueDecisionQueue')) {
+      ContinueDecisionQueue('');
+    } elseif (function_exists('ProcessDecisionQueue')) {
+      ProcessDecisionQueue();
+    } elseif (function_exists('ContinueDecisionQueue')) {
+      ContinueDecisionQueue('');
+    }
+    $out = ob_get_clean();
+    return ['ok'=>true,'applied'=>'process_dq','stdout'=>$out];
+  }
+  if ($type === 'dq') {
     $option = strval($action['chosen'] ?? '');
     ob_start();
-    // Many DQ choices are processed via button input mode 23.
     $result = ProcessInput($player, 23, $option, "-", 0, "", true, "");
     $out = ob_get_clean();
     return ['ok'=>true,'applied'=>'dq','option'=>$option,'stdout'=>$out];
@@ -210,14 +238,13 @@ function sim_apply_action(array $action): array {
   $mode = intval($action['mode'] ?? 99);
   $index = strval($action['index'] ?? '');
   $cardID = strval($action['cardID'] ?? '-');
-  if (($action['type'] ?? '') === 'pass' || $mode === 99) {
+  if ($type === 'pass' || $mode === 99) {
     ob_start();
     if (function_exists('PassInput')) PassInput(false); else ProcessInput($player, 99, "", "-", 0, "", true, "");
     $out = ob_get_clean();
     return ['ok'=>true,'applied'=>'pass','stdout'=>$out];
   }
   ob_start();
-  // Modes 3/5/27 expect index in the 4th arg (cardID param).
   if (in_array($mode, [3,5,27], true)) {
     $result = ProcessInput($player, $mode, "", $index, 0, "", true, "");
   } else {
@@ -577,6 +604,30 @@ while (($line = fgets(STDIN)) !== false) {
         $GLOBALS['lastWrittenGamestate'] = BuildGamestateString();
         $GLOBALS['SimGamestateString'] = $GLOBALS['lastWrittenGamestate'];
         sim_respond(['ok' => true, 'type' => 'resolve_combat_safe', 'resolved' => $okResolve, 'stdout' => $out, 'state' => sim_state_summary()]);
+        break;
+      case 'snapshot_id':
+        $snap = sim_snapshot_store($req['id'] ?? null);
+        sim_respond(['ok' => true, 'type' => 'snapshot_id', 'id' => $snap['id'], 'state' => sim_state_summary()]);
+        break;
+      case 'restore_id':
+        $id = strval($req['id'] ?? '');
+        $okRestore = sim_snapshot_restore($id);
+        if (!$okRestore) { sim_respond(['ok'=>false,'error'=>'snapshot_not_found','id'=>$id]); break; }
+        sim_respond(['ok' => true, 'type' => 'restore_id', 'id' => $id, 'state' => sim_state_summary()]);
+        break;
+      case 'act':
+        $action = is_array($req['action'] ?? null) ? $req['action'] : $req;
+        $applied = sim_apply_action($action);
+        $includeLegal = !array_key_exists('include_legal', $req) || !empty($req['include_legal']);
+        $resp = ['ok' => true, 'type' => 'act', 'applied' => $applied, 'state' => sim_state_summary()];
+        if ($includeLegal) $resp['legal'] = sim_legal_actions();
+        sim_respond($resp);
+        break;
+      case 'observe':
+        $includeLegal = !array_key_exists('include_legal', $req) || !empty($req['include_legal']);
+        $resp = ['ok' => true, 'type' => 'observe', 'state' => sim_state_summary()];
+        if ($includeLegal) $resp['legal'] = sim_legal_actions();
+        sim_respond($resp);
         break;
       default:
         sim_respond(['ok' => false, 'error' => 'unknown_cmd', 'cmd' => $cmd]);
