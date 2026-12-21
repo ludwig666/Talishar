@@ -211,8 +211,12 @@ function sim_apply_action(array $action): array {
     return ['ok'=>true,'applied'=>'pass','stdout'=>$out];
   }
   ob_start();
-  // For hand/arsenal/char actions, buttonInput is typically the index.
-  $result = ProcessInput($player, $mode, $index, $cardID, 0, "", true, "");
+  // Modes 3/5/27 expect index in the 4th arg (cardID param).
+  if (in_array($mode, [3,5,27], true)) {
+    $result = ProcessInput($player, $mode, "", $index, 0, "", true, "");
+  } else {
+    $result = ProcessInput($player, $mode, $index, $cardID, 0, "", true, "");
+  }
   $out = ob_get_clean();
   return ['ok'=>true,'applied'=>'input','mode'=>$mode,'index'=>$index,'cardID'=>$cardID,'stdout'=>$out];
 }
