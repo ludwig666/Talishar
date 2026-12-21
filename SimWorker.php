@@ -431,7 +431,7 @@ while (($line = fgets(STDIN)) !== false) {
   $req = json_decode($line, true);
   if (!is_array($req)) { sim_respond(['ok' => false, 'error' => 'invalid_json']); continue; }
   $cmd = $req['cmd'] ?? '';
-  @set_time_limit(10);
+  @set_time_limit(($cmd === 'random_playout') ? 120 : 10);
   $GLOBALS['__dqSteps'] = 0;
   try {
     switch ($cmd) {
