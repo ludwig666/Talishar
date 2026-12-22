@@ -75,15 +75,20 @@ $GLOBALS['__simSnapshots'] = $GLOBALS['__simSnapshots'] ?? [];
 $GLOBALS['__simSnapshotSeq'] = $GLOBALS['__simSnapshotSeq'] ?? 0;
 
 function sim_snapshot_store(?string $id = null): array {
-  $gs = BuildGamestateString();
+  $snap = SimSnapshotGlobals();
   $id = $id ?: ('s' . (++$GLOBALS['__simSnapshotSeq']));
-  $GLOBALS['__simSnapshots'][$id] = $gs;
-  return ['id' => $id, 'gamestate' => $gs];
+  $GLOBALS['__simSnapshots'][$id] = $snap;
+  return ['id' => $id];
 }
 
 function sim_snapshot_restore(string $id): bool {
   if (!isset($GLOBALS['__simSnapshots'][$id])) return false;
-  SimLoadGamestate($GLOBALS['__simSnapshots'][$id], false);
+  $snap = $GLOBALS['__simSnapshots'][$id];
+  if (is_array($snap)) {
+    SimRestoreGlobals($snap);
+  } else {
+    SimLoadGamestate($snap, false);
+  }
   return true;
 }
 
@@ -328,12 +333,12 @@ function sim_random_playout(int $maxSteps = 2000, ?int $seed = null): array {
       }
     }
 
-    $pre = BuildGamestateString();
+    $pre = SimSnapshotGlobals();
     $applied = false;
     $maxCandidates = min(count($candidates), 20);
     for ($ci = 0; $ci < $maxCandidates; $ci++) {
       $cand = $candidates[$ci];
-      if ($ci > 0) SimLoadGamestate($pre, false);
+      if ($ci > 0) SimRestoreGlobals($pre);
       if (!empty($cand['__dq_pass'])) {
         ob_start();
         if (function_exists('PassInput')) PassInput(false);
@@ -360,7 +365,7 @@ function sim_random_playout(int $maxSteps = 2000, ?int $seed = null): array {
     }
     if (!$applied) {
       // Dead-end (e.g. unpayable P phase). Restore pre-action state and stop this line.
-      SimLoadGamestate($pre, false);
+      SimRestoreGlobals($pre);
       $deadEnds++;
       ob_start();
       if (function_exists('PassInput')) PassInput(false);
@@ -622,6 +627,65 @@ while (($line = fgets(STDIN)) !== false) {
         $resp = ['ok' => true, 'type' => 'act', 'applied' => $applied, 'state' => sim_state_summary()];
         if ($includeLegal) $resp['legal'] = sim_legal_actions();
         sim_respond($resp);
+        break;
+      case 'bench':
+        $n = intval($req['n'] ?? 200);
+        if ($n < 1) $n = 1;
+        $gs = BuildGamestateString();
+        $snap = SimSnapshotGlobals();
+        $passAction = ['type' => 'pass', 'player' => intval($currentPlayer ?? 1), 'mode' => 99];
+        $cand = $passAction;
+
+        $t0 = microtime(true);
+        for ($i = 0; $i < $n; $i++) { sim_legal_actions(); }
+        $legalMs = (microtime(true) - $t0) * 1000 / $n;
+
+        $t0 = microtime(true);
+        for ($i = 0; $i < $n; $i++) { sim_state_summary(); }
+        $stateMs = (microtime(true) - $t0) * 1000 / $n;
+
+        $t0 = microtime(true);
+        for ($i = 0; $i < $n; $i++) { BuildGamestateString(); }
+        $buildMs = (microtime(true) - $t0) * 1000 / $n;
+
+        $t0 = microtime(true);
+        for ($i = 0; $i < $n; $i++) { SimLoadGamestate($gs, false); }
+        $loadMs = (microtime(true) - $t0) * 1000 / $n;
+
+        $t0 = microtime(true);
+        for ($i = 0; $i < $n; $i++) { SimLoadGamestate($gs, false); sim_apply_action($passAction); }
+        $loadApplyMs = (microtime(true) - $t0) * 1000 / $n;
+
+        $t0 = microtime(true);
+        for ($i = 0; $i < $n; $i++) { SimSnapshotGlobals(); }
+        $snapshotGlobalsMs = (microtime(true) - $t0) * 1000 / $n;
+
+        $t0 = microtime(true);
+        for ($i = 0; $i < $n; $i++) { SimRestoreGlobals($snap); }
+        $restoreGlobalsMs = (microtime(true) - $t0) * 1000 / $n;
+
+        $t0 = microtime(true);
+        for ($i = 0; $i < $n; $i++) { SimRestoreGlobals($snap); sim_apply_action($cand); }
+        $restoreGlobalsApplyMs = (microtime(true) - $t0) * 1000 / $n;
+
+        // restore original state
+        SimLoadGamestate($gs, false);
+        sim_respond([
+          'ok' => true,
+          'type' => 'bench',
+          'n' => $n,
+          'per_iter_ms' => [
+            'sim_legal_actions' => $legalMs,
+            'sim_state_summary' => $stateMs,
+            'BuildGamestateString' => $buildMs,
+            'SimLoadGamestate_false' => $loadMs,
+            'SimLoadGamestate_plus_sim_apply_action_pass' => $loadApplyMs,
+            'sim_snapshot_globals' => $snapshotGlobalsMs,
+            'sim_restore_globals' => $restoreGlobalsMs,
+            'restore_globals_plus_apply' => $restoreGlobalsApplyMs,
+          ],
+          'state' => sim_state_summary(),
+        ]);
         break;
       case 'observe':
         $includeLegal = !array_key_exists('include_legal', $req) || !empty($req['include_legal']);

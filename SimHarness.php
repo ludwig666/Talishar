@@ -308,6 +308,51 @@ if (!function_exists('BuildGamestateString')) {
   }
 }
 
+if (!function_exists('SimStateGlobalNames')) {
+  function SimStateGlobalNames(): array {
+    return [
+      'gameName', 'playerHealths',
+      'p1Hand', 'p1Deck', 'p1CharEquip', 'p1Resources', 'p1Arsenal', 'p1Items', 'p1Auras', 'p1Discard', 'p1Pitch', 'p1Banish',
+      'p1ClassState', 'p1CharacterEffects', 'p1Soul', 'p1CardStats', 'p1TurnStats', 'p1Allies', 'p1Permanents', 'p1Settings',
+      'p2Hand', 'p2Deck', 'p2CharEquip', 'p2Resources', 'p2Arsenal', 'p2Items', 'p2Auras', 'p2Discard', 'p2Pitch', 'p2Banish',
+      'p2ClassState', 'p2CharacterEffects', 'p2Soul', 'p2CardStats', 'p2TurnStats', 'p2Allies', 'p2Permanents', 'p2Settings',
+      'p1CardTurnLog', 'p2CardTurnLog', 'p1LifeHistory', 'p2LifeHistory', 'p1ArcaneDamageDealt', 'p2ArcaneDamageDealt',
+      'p1ContractsCompleted', 'p2ContractsCompleted', 'p1CardsDisrupted', 'p2CardsDisrupted',
+      'p1AllyDamagePrevented', 'p2AllyDamagePrevented', 'p1CreatedCardStats', 'p2CreatedCardStats',
+      'landmarks', 'winner', 'firstPlayer', 'currentPlayer', 'currentTurn', 'turn', 'actionPoints', 'combatChain', 'combatChainState',
+      'currentTurnEffects', 'currentTurnEffectsFromCombat', 'nextTurnEffects', 'decisionQueue', 'dqVars', 'dqState',
+      'layers', 'layerPriority', 'mainPlayer', 'defPlayer', 'lastPlayed', 'chainLinks', 'chainLinkSummary', 'p1Key', 'p2Key',
+      'permanentUniqueIDCounter', 'inGameStatus', 'animations', 'currentPlayerActivity',
+      'p1TotalTime', 'p2TotalTime', 'lastUpdateTime', 'events', 'EffectContext',
+      'mainPlayerGamestateStillBuilt', 'mpgBuiltFor', 'myStateBuiltFor', 'playerID',
+      'p1Inventory', 'p2Inventory', 'p1IsAI', 'p2IsAI', 'AIHasInfiniteHP', 'attackQueue', 'practiceDummyWeaponPower',
+      'p1TurnCount', 'p2TurnCount', 'handInstanceIDs',
+    ];
+  }
+}
+
+if (!function_exists('SimSnapshotGlobals')) {
+  function SimSnapshotGlobals(): array {
+    $snap = [];
+    foreach (SimStateGlobalNames() as $name) {
+      $snap[$name] = $GLOBALS[$name] ?? null;
+    }
+    return $snap;
+  }
+}
+
+if (!function_exists('SimRestoreGlobals')) {
+  function SimRestoreGlobals(array $snap): void {
+    foreach (SimStateGlobalNames() as $name) {
+      if (array_key_exists($name, $snap)) {
+        $GLOBALS[$name] = $snap[$name];
+      } else {
+        $GLOBALS[$name] = null;
+      }
+    }
+  }
+}
+
 if (!function_exists('SimSnapshotGamestate')) {
   function SimSnapshotGamestate(): string {
     return BuildGamestateString();
