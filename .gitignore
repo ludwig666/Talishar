@@ -42,3 +42,6 @@ composer-setup.php
 
 # PHPUnit test runner cache
 .phpunit.result.cache
+
+# Sim worker sockets
+.sim_worker*.sock

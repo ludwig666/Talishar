@@ -676,6 +676,17 @@ function sim_handle_line(string $line): bool {
         if (!$okRestore) { sim_respond(['ok'=>false,'error'=>'snapshot_not_found','id'=>$id]); break; }
         sim_respond(['ok' => true, 'type' => 'restore_id', 'id' => $id, 'state' => sim_state_summary()]);
         break;
+      case 'snapshot_free':
+        $id = strval($req['id'] ?? '');
+        $existed = isset($GLOBALS['__simSnapshots'][$id]);
+        if ($existed) unset($GLOBALS['__simSnapshots'][$id]);
+        sim_respond(['ok' => true, 'type' => 'snapshot_free', 'id' => $id, 'freed' => $existed]);
+        break;
+      case 'snapshots_clear':
+        $n = count($GLOBALS['__simSnapshots'] ?? []);
+        $GLOBALS['__simSnapshots'] = [];
+        sim_respond(['ok' => true, 'type' => 'snapshots_clear', 'cleared' => $n]);
+        break;
       case 'act':
         $action = is_array($req['action'] ?? null) ? $req['action'] : $req;
         $applied = sim_apply_action($action);
