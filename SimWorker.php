@@ -423,26 +423,26 @@ function sim_random_playout(int $maxSteps = 2000, ?int $seed = null): array {
   ];
 }
 
+$__simOut = STDOUT;
 function sim_respond($payload): void {
-  echo json_encode($payload, JSON_UNESCAPED_SLASHES) . "\n";
-  flush();
+  global $__simOut;
+  $line = json_encode($payload, JSON_UNESCAPED_SLASHES) . "\n";
+  if (is_resource($__simOut)) { @fwrite($__simOut, $line); @fflush($__simOut); }
+  else { echo $line; flush(); }
 }
 
 register_shutdown_function(function() {
   $e = error_get_last();
   if ($e && in_array($e['type'] ?? 0, [E_ERROR, E_CORE_ERROR, E_COMPILE_ERROR, E_USER_ERROR])) {
-    // fatal (including timeout)
     fwrite(STDERR, "FATAL: {$e['message']} in {$e['file']}:{$e['line']}\n");
   }
 });
 
-sim_respond(['ok' => true, 'type' => 'ready']);
-
-while (($line = fgets(STDIN)) !== false) {
+function sim_handle_line(string $line): bool {
   $line = trim($line);
-  if ($line === '') continue;
+  if ($line === '') return true;
   $req = json_decode($line, true);
-  if (!is_array($req)) { sim_respond(['ok' => false, 'error' => 'invalid_json']); continue; }
+  if (!is_array($req)) { sim_respond(['ok' => false, 'error' => 'invalid_json']); return true; }
   $cmd = $req['cmd'] ?? '';
   @set_time_limit(($cmd === 'random_playout') ? 120 : 10);
   $GLOBALS['__dqSteps'] = 0;
@@ -708,4 +708,36 @@ while (($line = fgets(STDIN)) !== false) {
   } catch (Throwable $e) {
     sim_respond(['ok' => false, 'error' => $e->getMessage(), 'error_type' => get_class($e), 'file' => $e->getFile(), 'line' => $e->getLine(), 'cmd' => $cmd]);
   }
+  return $cmd !== 'quit';
+}
+
+function sim_serve_stream($in, $out): void {
+  global $__simOut;
+  $__simOut = $out;
+  sim_respond(['ok' => true, 'type' => 'ready']);
+  while (($line = fgets($in)) !== false) {
+    if (!sim_handle_line($line)) break;
+  }
+}
+
+$socketPath = getenv('TALISHAR_SIM_SOCKET') ?: null;
+$_argv = $argv ?? ($_SERVER['argv'] ?? []);
+$_argc = $argc ?? ($_SERVER['argc'] ?? count($_argv));
+for ($i = 1; $i < $_argc; $i++) {
+  if (($_argv[$i] ?? '') === '--socket' && isset($_argv[$i+1])) { $socketPath = $_argv[$i+1]; $i++; }
+}
+if ($socketPath) {
+  @unlink($socketPath);
+  $server = stream_socket_server('unix://' . $socketPath, $errno, $errstr);
+  if (!$server) { fwrite(STDERR, "socket listen failed: $errstr\n"); exit(1); }
+  @chmod($socketPath, 0666);
+  while (($conn = @stream_socket_accept($server, -1)) !== false) {
+    sim_serve_stream($conn, $conn);
+    @fclose($conn);
+    global $__simOut; $__simOut = STDOUT;
+  }
+  @fclose($server);
+  @unlink($socketPath);
+} else {
+  sim_serve_stream(STDIN, STDOUT);
 }
