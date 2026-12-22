@@ -1638,6 +1638,7 @@ function RecordPassAsReplayCommand($player, $command)
 {
   global $gameName;
   if (IsReplay()) return;
+  if ((function_exists('IsTalisharSimMode') && IsTalisharSimMode()) || !empty($GLOBALS['TalisharSimulationMode'])) return;
   $filename = "./Games/$gameName/commandfile.txt";
   $contents = @file_get_contents($filename);
   if (!is_string($contents)) $contents = "";
