@@ -516,11 +516,53 @@ function sim_handle_line(string $line): bool {
         $max = intval($req['max'] ?? 2000);
         $seed = isset($req['seed']) ? intval($req['seed']) : null;
         $start = microtime(true);
+        $GLOBALS['__dqGuardTriggered'] = false;
+        $GLOBALS['__dqSteps'] = 0;
         $r = sim_random_playout($max, $seed);
         $r['ok'] = true;
         $r['type'] = $cmd;
         $r['elapsed_sec'] = round(microtime(true) - $start, 6);
         sim_respond($r);
+        break;
+      case 'rollouts':
+        $n = max(1, intval($req['n'] ?? 1));
+        $max = intval($req['max'] ?? 2000);
+        $seedBase = isset($req['seed']) ? intval($req['seed']) : null;
+        $start = microtime(true);
+        $base = SimSnapshotGlobals();
+        $results = [];
+        $wins = [0=>0,1=>0,2=>0];
+        for ($i = 0; $i < $n; $i++) {
+          SimRestoreGlobals($base);
+          $GLOBALS['__dqGuardTriggered'] = false;
+          $GLOBALS['__dqSteps'] = 0;
+          $seed = $seedBase === null ? null : ($seedBase + $i);
+          $r = sim_random_playout($max, $seed);
+          $w = intval(($r['state']['winner'] ?? 0));
+          if (!isset($wins[$w])) $wins[$w] = 0;
+          $wins[$w]++;
+          $results[] = [
+            'seed' => $seed,
+            'steps' => $r['steps'] ?? null,
+            'actionsTaken' => $r['actionsTaken'] ?? null,
+            'stopped_reason' => $r['stopped_reason'] ?? null,
+            'winner' => $w,
+            'dq_guard_triggered' => !empty($r['dq_guard_triggered']),
+            'turn' => $r['state']['turn'] ?? null,
+            'p1Health' => $r['state']['p1Health'] ?? null,
+            'p2Health' => $r['state']['p2Health'] ?? null,
+          ];
+        }
+        SimRestoreGlobals($base);
+        sim_respond([
+          'ok' => true,
+          'type' => 'rollouts',
+          'n' => $n,
+          'max' => $max,
+          'elapsed_sec' => round(microtime(true) - $start, 6),
+          'wins' => $wins,
+          'results' => $results,
+        ]);
         break;
       case 'input':
         $p = intval($req['playerID'] ?? ($currentPlayer ?? 1));
