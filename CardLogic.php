@@ -511,6 +511,30 @@ function ContinueDecisionQueue($lastResult = "")
   if (!empty($GLOBALS['TalisharSimulationMode'])) {
     $GLOBALS['__dqSteps'] = ($GLOBALS['__dqSteps'] ?? 0) + 1;
     if (($GLOBALS['__dqSteps'] ?? 0) > 5000) {
+      $GLOBALS['__dqGuardHits'] = ($GLOBALS['__dqGuardHits'] ?? 0) + 1;
+      $dump = [
+        'ts' => date('c'),
+        'dqSteps' => $GLOBALS['__dqSteps'],
+        'turn' => $GLOBALS['turn'] ?? null,
+        'currentPlayer' => $GLOBALS['currentPlayer'] ?? null,
+        'mainPlayer' => $GLOBALS['mainPlayer'] ?? null,
+        'defPlayer' => $GLOBALS['defPlayer'] ?? null,
+        'dqState' => $GLOBALS['dqState'] ?? null,
+        'decisionQueue' => array_slice($GLOBALS['decisionQueue'] ?? [], 0, 40),
+        'layers' => array_slice($GLOBALS['layers'] ?? [], 0, 40),
+        'combatChain' => array_slice($GLOBALS['combatChain'] ?? [], 0, 40),
+        'combatChainState' => $GLOBALS['combatChainState'] ?? null,
+        'chainLinks' => isset($GLOBALS['chainLinks']) ? count($GLOBALS['chainLinks']) : null,
+        'lastResult' => $lastResult,
+      ];
+      $GLOBALS['__lastDqGuardDump'] = $dump;
+      $GLOBALS['__dqGuardTriggered'] = true;
+      @file_put_contents('/tmp/talishar_dq_guard.json', json_encode($dump, JSON_UNESCAPED_SLASHES));
+      if (function_exists('BuildGamestateString')) {
+        @file_put_contents('/tmp/talishar_dq_guard_gamestate.txt', BuildGamestateString());
+      }
+      // Break the loop by clearing DQ so caller can observe a no-progress/stuck state instead of hanging.
+      $GLOBALS['decisionQueue'] = [];
       $GLOBALS['__dqSteps'] = 0;
       return;
     }
