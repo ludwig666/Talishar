@@ -219,6 +219,8 @@ function sim_auto_step(int $maxSteps = 100): array {
 
 function sim_apply_action(array $action): array {
   global $currentPlayer, $decisionQueue;
+  $GLOBALS['__dqSteps'] = 0;
+  $GLOBALS['__dqGuardTriggered'] = false;
   $player = intval($action['player'] ?? ($currentPlayer ?? 1));
   $type = strval($action['type'] ?? '');
   if ($type === '__process_dq__' || $type === 'process_dq') {
@@ -319,6 +321,7 @@ function sim_random_playout(int $maxSteps = 2000, ?int $seed = null): array {
         $candidates[] = ['type' => 'pass', 'player' => $legal['player'] ?? ($GLOBALS['currentPlayer'] ?? 1), 'mode' => 99];
       }
     } elseif ($kind === 'decision_queue_pending') {
+      $GLOBALS['__dqSteps'] = 0;
       ob_start();
       if (function_exists('IsDecisionQueueActive') && IsDecisionQueueActive() && function_exists('ContinueDecisionQueue')) {
         ContinueDecisionQueue('');
