@@ -398,7 +398,8 @@ function sim_random_playout(int $maxSteps = 2000, ?int $seed = null): array {
   $snap = BuildGamestateString();
   $GLOBALS['lastWrittenGamestate'] = $snap;
   $GLOBALS['SimGamestateString'] = $snap;
-  $stopped = ($winner ?? 0) != 0 ? 'winner' : ($steps >= $maxSteps ? 'max_steps' : (($repeats > 3) ? 'cycle' : 'no_progress'));
+  $dqGuard = !empty($GLOBALS['__dqGuardTriggered']);
+  $stopped = ($winner ?? 0) != 0 ? 'winner' : ($dqGuard ? 'dq_guard' : ($steps >= $maxSteps ? 'max_steps' : (($repeats > 3) ? 'cycle' : 'no_progress')));
   $debug = null;
   if ($stopped !== 'winner' && $stopped !== 'max_steps') {
     $legal = sim_legal_actions();
@@ -421,6 +422,7 @@ function sim_random_playout(int $maxSteps = 2000, ?int $seed = null): array {
     'actionsTaken' => $actionsTaken,
     'initialTurn' => $initialTurn,
     'stopped_reason' => $stopped,
+    'dq_guard_triggered' => $dqGuard,
     'state' => sim_state_summary(),
     'debug' => $debug,
   ];
