@@ -172,7 +172,15 @@ function sim_legal_actions(): array {
       }
     }
   }
-  return ['ok' => true, 'phase' => $phase, 'player' => $player, 'kind' => 'phase', 'actions' => $actions];
+  $deadEnd = false;
+  if ($phase === 'P') {
+    $hasPitchable = false;
+    foreach ($actions as $a) {
+      if (($a['type'] ?? '') === 'pitch' && !empty($a['playable'])) { $hasPitchable = true; break; }
+    }
+    if (!$hasPitchable) $deadEnd = true;
+  }
+  return ['ok' => true, 'phase' => $phase, 'player' => $player, 'kind' => 'phase', 'actions' => $actions, 'dead_end' => $deadEnd];
 }
 
 function sim_auto_step(int $maxSteps = 100): array {
@@ -487,7 +495,7 @@ function sim_handle_line(string $line): bool {
         break;
       case 'debug':
         $vars = [];
-        foreach (['turn','decisionQueue','dqState','dqVars','layers','combatChain','currentPlayer','mainPlayer','defPlayer'] as $k) $vars[$k] = $GLOBALS[$k] ?? null;
+        foreach (['turn','decisionQueue','dqState','dqVars','layers','combatChain','currentPlayer','mainPlayer','defPlayer','p1Hand','p2Hand','p1Pitch','p2Pitch','p1Resources','p2Resources','p1Arsenal','p2Arsenal','p1CharEquip','p2CharEquip'] as $k) $vars[$k] = $GLOBALS[$k] ?? null;
         sim_respond(['ok'=>true,'type'=>'debug','vars'=>$vars]);
         break;
       case 'set_ai':
@@ -634,6 +642,38 @@ function sim_handle_line(string $line): bool {
         $GLOBALS['lastWrittenGamestate'] = BuildGamestateString();
         $GLOBALS['SimGamestateString'] = $GLOBALS['lastWrittenGamestate'];
         sim_respond(['ok' => true, 'type' => 'tick', 'stdout' => $out, 'state' => sim_state_summary()]);
+        break;
+      case 'cancel_dead_end':
+        ob_start();
+        global $turn, $currentPlayer, $mainPlayer, $layers, $decisionQueue, $dqState, $p1Hand, $p2Hand;
+        $okCancel = false;
+        $phase = $turn[0] ?? '';
+        $hasPitchable = false;
+        $handCountDbg = 0;
+        if ($phase === 'P') {
+          $hand = (intval($currentPlayer ?? 1) == 1) ? ($p1Hand ?? []) : ($p2Hand ?? []);
+          $handCountDbg = count($hand);
+          $playedCardIndex = intval($turn[5] ?? -1);
+          $playedCardName = $turn[3] ?? '';
+          foreach ($hand as $i => $cardID) {
+            if ($cardID === '' || $cardID === '-') continue;
+            if (!($i === $playedCardIndex && $cardID === $playedCardName)) { $hasPitchable = true; break; }
+          }
+        }
+        if ($phase === 'P' && !$hasPitchable && count($decisionQueue ?? []) === 0) {
+          // Sim-only escape: cancel unpayable layer/ability to avoid dead-end.
+          $layers = [];
+          $decisionQueue = [];
+          $dqState[0] = "0";
+          $turn[0] = 'M';
+          $turn[2] = '-';
+          $currentPlayer = intval($mainPlayer ?? $currentPlayer ?? 1);
+          $okCancel = true;
+        }
+        $out = ob_get_clean();
+        $GLOBALS['lastWrittenGamestate'] = BuildGamestateString();
+        $GLOBALS['SimGamestateString'] = $GLOBALS['lastWrittenGamestate'];
+        sim_respond(['ok' => true, 'type' => 'cancel_dead_end', 'cancelled' => $okCancel, 'stdout' => $out, 'phase' => $phase, 'hasPitchable' => $hasPitchable, 'handCount' => $handCountDbg, 'dqCount' => count($decisionQueue ?? []), 'state' => sim_state_summary()]);
         break;
       case 'resolve_combat_safe':
         ob_start();
